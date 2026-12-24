@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Transcript: {{TICKET_NAME}}</title>
+    <style>
+        :root {
+            --bg-body: #36393f;
+            --bg-chat: #36393f;
+            --bg-header: #2f3136;
+            --text-main: #dcddde;
+            --text-muted: #b9bbbe;
+            --accent: #7289da;
+            --embed-bg: #2f3136;
+        }
+        body { background: var(--bg-body); color: var(--text-main); font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; margin: 0; padding: 0; }
+        header { background: var(--bg-header); padding: 20px; border-bottom: 1px solid #202225; position: sticky; top: 0; }
+        .metadata { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; font-size: 0.9em; color: var(--text-muted); }
+        .controls { padding: 20px; display: flex; gap: 10px; }
+        #search { padding: 8px; width: 300px; background: #202225; border: none; color: white; border-radius: 4px; }
+        .message { padding: 10px 20px; display: flex; gap: 15px; }
+        .message:hover { background: #32353b; }
+        .avatar { width: 40px; height: 40px; border-radius: 50%; background: #4f545c; }
+        .content { flex-grow: 1; }
+        .author { font-weight: bold; color: white; }
+        .timestamp { font-size: 0.8em; color: var(--text-muted); margin-left: 5px; }
+        .embed { background: var(--embed-bg); border-left: 4px solid var(--accent); padding: 10px; border-radius: 4px; margin-top: 5px; }
+        @media print { header, .controls { display: none; } }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>{{TICKET_NAME}}</h1>
+        <div class="metadata">
+            <div><strong>Guild:</strong> {{GUILD_NAME}}</div>
+            <div><strong>ID:</strong> {{TICKET_ID}}</div>
+            <div><strong>Status:</strong> {{STATUS}}</div>
+            <div><strong>Opened By:</strong> {{OPENED_BY}}</div>
+            <div><strong>Closed By:</strong> {{CLOSED_BY}}</div>
+            <div><strong>Created:</strong> {{CREATED_AT}}</div>
+            <div><strong>Closed:</strong> {{CLOSED_AT}}</div>
+        </div>
+    </header>
+    <div class="controls">
+        <input type="text" id="search" placeholder="Search messages...">
+        <button onclick="copyInfo()">Copy Info</button>
+    </div>
+    <main id="messages">
+        {{MESSAGES_HTML}}
+    </main>
+    <script>
+        document.getElementById('search').addEventListener('input', function(e) {
+            const filter = e.target.value.toLowerCase();
+            document.querySelectorAll('.message').forEach(m => {
+                m.style.display = m.textContent.toLowerCase().includes(filter) ? 'flex' : 'none';
+            });
+        });
+        function copyInfo() {
+            const text = document.querySelector('header').innerText;
+            navigator.clipboard.writeText(text);
+        }
+    </script>
+</body>
+</html>

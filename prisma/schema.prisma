@@ -1,0 +1,51 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+model GuildConfig {
+  id               String   @id // Discord Guild ID
+  prefix           String   @default("!")
+  ticketCategoryId String?
+  logChannelId     String?
+  modRoleId        String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+model Ticket {
+  id          String   @id @default(uuid())
+  guildId     String
+  channelId   String   @unique
+  authorId    String
+  claimedBy   String?
+  status      String   @default("OPEN") // OPEN, CLAIMED, CLOSED
+  createdAt   DateTime @default(now())
+  closedAt    DateTime?
+  messages    TicketMessage[]
+}
+
+model TicketMessage {
+  id        String   @id @default(uuid())
+  ticketId  String
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId  String
+  content   String
+  createdAt DateTime @default(now())
+}
+
+model MemberGameSession {
+  id        String   @id @default(uuid())
+  userId    String
+  guildId   String
+  gameType  String
+  stateJson String
+  score     Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, guildId, gameType])
+}

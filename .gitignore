@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+node_modules/
+logs/
+transcripts/

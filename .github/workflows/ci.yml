@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check JS syntax
+        run: |
+          if [ -d "src" ]; then
+            find src -name "*.js" -exec node -c {} +
+          else
+            echo "src/ directory not found, checking root JS files."
+            node -c *.js 2>/dev/null || true
+          fi
+
+      - name: Validate Prisma schema
+        run: npx prisma validate
+
+      - name: Run tests
+        run: |
+          if [ -d "tests" ] && [ -n "$(find tests -name '*.test.js' -o -name '*.spec.js' 2>/dev/null)" ]; then
+            node --test tests/
+          elif [ -n "$(find . -maxdepth 2 -name '*.test.js' 2>/dev/null)" ]; then
+            node --test
+          else
+            echo "No test files found; skipping tests."
+          fi

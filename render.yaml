@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: discord-ticketing-bot
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npx prisma generate
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: CLIENT_ID
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_BASE_URL
+        value: https://abc1181-omniroute.hf.space/v1
+      - key: OPENAI_MODEL
+        value: auto/best-free

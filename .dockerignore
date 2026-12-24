@@ -1,0 +1,11 @@
+node_modules
+npm-debug.log
+.git
+.github
+.env
+prisma/*.db
+prisma/*.db-journal
+Dockerfile
+docker-compose.yml
+DEPLOYMENT.md
+README.md

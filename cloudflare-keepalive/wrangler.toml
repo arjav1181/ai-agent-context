@@ -1,0 +1,9 @@
+name = "discord-bot-keepalive"
+main = "worker.js"
+compatibility_date = "2024-01-01"
+
+[triggers]
+crons = ["*/10 * * * *"]
+
+[vars]
+KEEPALIVE_URL = "https://discord-ticketing-bot.onrender.com/health"
