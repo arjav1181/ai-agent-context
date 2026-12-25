@@ -29,6 +29,11 @@ A production-ready Discord bot built with **Discord.js v14**, **Bun 1.5**, **Pri
    - Persistent trivia and Tic Tac Toe (you ❌ vs the bot ⭕; reply with a number 1–9 or a position name like “center”) with scoring/streaks/wins stored per member, plus would-you-rather, 8-ball, and jokes — deterministic games work even if the LLM is unavailable; open chat uses the LLM with history and a Hinglish fallback.
    - **Friend memory:** explicitly shared facts (“mera naam … hai”, “yaad rakhna …”, favourites/likes) are remembered per member and used naturally in later chats; ask “tumhe mere baare me kya pata hai” to recall them or “mere baare me sab bhool jao” to wipe memory + history. Saying you’re bored starts a game automatically.
 
+5. **Staff Applications (`/staff-panel`)**
+   - Posts an “Apply for Staff” panel; the button opens a modal form (IGN, age, timezone/activity, experience, why join).
+   - Submission opens a private `application-<user>` channel (like a ticket) containing the answers; duplicate pending applications are blocked.
+   - Staff review with **Accept** (grants configured staff role, falling back to mod role; locks + renames channel, DMs applicant) or **Deny** (reason modal; applicant DMed the reason). Auto-setup creates a `📩｜staff-applications` channel and finishes setup by posting both panels.
+
 4. **Moderation Suite (`/moderate`)**
    - `warn` / `timeout` / `kick` / `ban` / `purge` for staff, with case records in the DB and mod-log embeds. Hierarchy/permission checks use Discord’s kickable/bannable/timeoutable flags plus owner/self protections.
 

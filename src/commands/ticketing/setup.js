@@ -2,6 +2,7 @@ const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder, ActionRowBuilder
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { buildTicketPanel } = require('../../ticketManager');
+const { buildStaffPanel } = require('../../staffApplications');
 
 // Ack first (deferReply), then editReply — DB work can exceed Discord's 3s window.
 async function respondFirst(interaction, payload) {
@@ -78,6 +79,8 @@ function buildSetupPanel(guild, config = {}) {
             `📄 **Log channel:** ${config.logChannelId ? `<#${config.logChannelId}>` : 'Not set yet (no transcripts)'}`,
             `📄 **HTML transcripts:** ${config.transcriptHtmlEnabled === false ? 'OFF (TXT only)' : 'ON (HTML + TXT)'}`,
             `🤖 **Agent channel:** ${config.agentChannelId ? `<#${config.agentChannelId}>` : 'Not set (auto-detected by name/topic, or set via button below)'}`,
+            `📩 **Staff applications channel:** ${config.staffChannelId ? `<#${config.staffChannelId}>` : 'Not set (use /staff-panel in that channel)'}`,
+            `⭐ **Staff role (on accept):** ${config.staffRoleId ? `<@&${config.staffRoleId}>` : (config.modRoleId ? `Uses mod role <@&${config.modRoleId}>` : 'Not set yet')}`,
             `🛡️ **Mod role:** ${config.modRoleId ? `<@&${config.modRoleId}>` : 'Not set yet — **required to finish**'}`,
             '',
             'Pick a **Mod role**, then click **Finish setup** and the ticket panel posts itself. Only admins, mods, or the server owner can change these.',
@@ -259,6 +262,15 @@ async function handleSetupFinish(interaction) {
         console.error('Setup finish panel post failed:', String(error?.message || error).slice(0, 300));
         return interaction.followUp?.({ content: '❌ Could not post the ticket panel there. Check the bot can send messages in that channel, then try Finish again.', ephemeral: true });
     }
+    try {
+        if (config.staffChannelId) {
+            const staffChannel = interaction.guild.channels.cache?.get?.(config.staffChannelId)
+                || await interaction.guild.channels.fetch(config.staffChannelId).catch(() => null);
+            if (staffChannel && typeof staffChannel.send === 'function') {
+                await staffChannel.send(buildStaffPanel());
+            }
+        }
+    } catch (e) { console.error('Setup finish staff panel post failed:', String(e?.message || e).slice(0, 250)); }
     const completed = new EmbedBuilder()
         .setTitle('✅ Setup complete!')
         .setColor(0x57F287)
@@ -295,6 +307,7 @@ async function ensureInteractiveSetup(guild) {
                 name: 'ticket-log', type: 0, permissionOverwrites: [...everyoneDenyView, ...botAllow],
             }).catch(() => null);
             const supportChannel = await guild.channels.create({ name: 'ticket-support', type: 0 }).catch(() => null);
+            const applicationsChannel = await guild.channels.create({ name: '📩｜staff-applications', type: 0 }).catch(() => null);
             const setupChannel = await guild.channels.create({
                 name: 'ogganger-setup', type: 0, permissionOverwrites: [...everyoneDenyView, ...botAllow],
             }).catch(() => null);
@@ -306,13 +319,14 @@ async function ensureInteractiveSetup(guild) {
                     ticketCategoryId: category?.id || null,
                     logChannelId: logChannel?.id || null,
                     supportChannelId: supportChannel?.id || null,
+                    staffChannelId: applicationsChannel?.id || null,
                 },
             });
             const target = setupChannel || supportChannel || guild.systemChannel;
             if (target && typeof target.send === 'function') {
                 await postSetupPanel(target, guild, config).catch(() => null);
             }
-            console.log(`[setup] auto-setup complete guild=${guild.id} category=${category?.id || 'none'} log=${logChannel?.id || 'none'} support=${supportChannel?.id || 'none'}`);
+            console.log(`[setup] auto-setup complete guild=${guild.id} category=${category?.id || 'none'} log=${logChannel?.id || 'none'} support=${supportChannel?.id || 'none'} staff=${applicationsChannel?.id || 'none'}`);
             return config;
         } catch (error) {
             console.error('[setup] auto-setup failed:', String(error?.message || error).slice(0, 300));
@@ -347,6 +361,14 @@ module.exports = {
         .addRoleOption(option =>
             option.setName('mod_role')
                 .setDescription('The moderator role that can claim and close tickets')
+                .setRequired(false))
+        .addChannelOption(option =>
+            option.setName('staff_channel')
+                .setDescription('Channel where the staff application panel is posted on Finish')
+                .setRequired(false))
+        .addRoleOption(option =>
+            option.setName('staff_role')
+                .setDescription('Role granted when a staff application is accepted (defaults to mod role)')
                 .setRequired(false))
         .addStringOption(option =>
             option.setName('ticket_type')
@@ -387,13 +409,15 @@ module.exports = {
         const logChannel = interaction.options.getChannel('log_channel');
         const modLogChannel = interaction.options.getChannel('mod_log_channel');
         const modRole = interaction.options.getRole('mod_role');
+        const staffChannel = interaction.options.getChannel('staff_channel');
+        const staffRole = interaction.options.getRole('staff_role');
         const ticketType = interaction.options.getString('ticket_type');
         const typeCategory = interaction.options.getChannel('type_category');
         const typeModRole = interaction.options.getRole('type_mod_role');
         const prefix = interaction.options.getString('prefix');
 
         // No options filled in → open the interactive dropdown wizard instead of manual setup.
-        const hasAnyOption = category || archiveCategory || logChannel || modLogChannel || modRole || ticketType || typeCategory || typeModRole || prefix;
+        const hasAnyOption = category || archiveCategory || logChannel || modLogChannel || modRole || staffChannel || staffRole || ticketType || typeCategory || typeModRole || prefix;
         if (!hasAnyOption) {
             const existingConfig = await getGuildConfig(interaction.guild.id);
             if (interaction.channel && typeof interaction.channel.send === 'function') {
@@ -412,6 +436,8 @@ module.exports = {
             if (logChannel) dataToUpdate.logChannelId = logChannel.id;
             if (modLogChannel) dataToUpdate.modLogChannelId = modLogChannel.id;
             if (modRole) dataToUpdate.modRoleId = modRole.id;
+            if (staffChannel) dataToUpdate.staffChannelId = staffChannel.id;
+            if (staffRole) dataToUpdate.staffRoleId = staffRole.id;
             if (prefix) dataToUpdate.prefix = prefix;
 
             const guildConfig = await prisma.guildConfig.upsert({
@@ -424,6 +450,8 @@ module.exports = {
                     logChannelId: logChannel ? logChannel.id : null,
                     modLogChannelId: modLogChannel ? modLogChannel.id : null,
                     modRoleId: modRole ? modRole.id : null,
+                    staffChannelId: staffChannel ? staffChannel.id : null,
+                    staffRoleId: staffRole ? staffRole.id : null,
                     prefix: prefix || '!'
                 }
             });
@@ -455,6 +483,8 @@ module.exports = {
                     `- **Support Channel:** ${guildConfig.supportChannelId ? `<#${guildConfig.supportChannelId}>` : 'Not Set'}\n` +
                     `- **Log Channel:** ${guildConfig.logChannelId ? `<#${guildConfig.logChannelId}>` : 'Not Set'}\n` +
                     `- **Mod Log Channel:** ${guildConfig.modLogChannelId ? `<#${guildConfig.modLogChannelId}>` : (guildConfig.logChannelId ? 'Uses log channel' : 'Not Set')}\n` +
+                    `- **Staff Channel:** ${guildConfig.staffChannelId ? `<#${guildConfig.staffChannelId}>` : 'Not Set'}\n` +
+                    `- **Staff Role:** ${guildConfig.staffRoleId ? `<@&${guildConfig.staffRoleId}>` : 'Uses Mod Role'}\n` +
                     `- **Mod Role:** ${guildConfig.modRoleId ? `<@&${guildConfig.modRoleId}>` : 'Not Set'}\n` +
                     `- **Prefix:** \`${guildConfig.prefix}\`` + typeNote,
                 ephemeral: true

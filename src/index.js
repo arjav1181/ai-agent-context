@@ -2,6 +2,7 @@ const { Client, GatewayIntentBits, Partials, ActionRowBuilder, EmbedBuilder, Str
 const { handleTicketCreate, handleTicketClaim, handleTicketClose, handleTicketCloseOutcome, touchTicketActivity, runInactiveTicketSweep, TICKET_TYPE_OPTIONS } = require('./ticketManager');
 const { handleModAI, handleFunAI, handleBotMentionMessage } = require('./aiHandler');
 const { handleAgentChannelMessage, handleAgentConfirmation } = require('./services/ai/agent');
+const { handleStaffPanelCommand, handleApplyButton, handleStaffApplicationSubmit, handleStaffReviewButton, handleStaffDenySubmit } = require('./staffApplications');
 const setupCommand = require('./commands/ticketing/setup');
 const moderateCommand = require('./commands/moderation/moderate');
 const swearCommand = require('./commands/fun/swear');
@@ -49,6 +50,10 @@ const commands = [
     moderateCommand.data.toJSON(),
     swearCommand.data.toJSON(),
     transcriptCommand.data.toJSON(),
+    new SlashCommandBuilder()
+        .setName('staff-panel')
+        .setDescription('Deploy the staff application panel in this channel (admins/mods).')
+        .toJSON(),
 ];
 
 client.once('ready', async () => {
@@ -176,6 +181,8 @@ Choose a ticket type below and our team will assist you shortly.
                 await swearCommand.execute(interaction);
             } else if (interaction.commandName === 'transcript') {
                 await transcriptCommand.execute(interaction);
+            } else if (interaction.commandName === 'staff-panel') {
+                await handleStaffPanelCommand(interaction);
             }
         } else if (isStringSelectInteraction) {
             if (String(interaction.customId).startsWith('setup_')) {
@@ -183,8 +190,18 @@ Choose a ticket type below and our team will assist you shortly.
             } else if (interaction.customId === 'ticket_type_select') {
                 await handleTicketCreate(interaction);
             }
+        } else if (typeof interaction.isModalSubmit === 'function' && interaction.isModalSubmit()) {
+            if (interaction.customId === 'staff_apply_modal') {
+                await handleStaffApplicationSubmit(interaction);
+            } else if (interaction.customId === 'staff_deny_modal') {
+                await handleStaffDenySubmit(interaction);
+            }
         } else if (interaction.isButton()) {
-            if (String(interaction.customId).startsWith('modtool_')) {
+            if (interaction.customId === 'apply_staff') {
+                await handleApplyButton(interaction);
+            } else if (interaction.customId === 'staff_review_accept' || interaction.customId === 'staff_review_deny') {
+                await handleStaffReviewButton(interaction);
+            } else if (String(interaction.customId).startsWith('modtool_')) {
                 await handleAgentConfirmation(interaction);
             } else if (interaction.customId === 'setup_agent_here') {
                 await setupCommand.handleSetupAgentHere(interaction);

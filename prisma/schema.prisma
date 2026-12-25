@@ -19,6 +19,8 @@ model GuildConfig {
   funSwearEnabled   Boolean  @default(true)
   transcriptHtmlEnabled Boolean @default(true)
   agentChannelId    String?
+  staffChannelId    String?
+  staffRoleId       String?
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 }
@@ -70,6 +72,22 @@ model MemberGameSession {
   updatedAt DateTime @updatedAt
 
   @@unique([userId, guildId, gameType])
+}
+
+model StaffApplication {
+  id          String    @id @default(uuid())
+  guildId     String
+  userId      String
+  channelId   String    @unique
+  status      String    @default("PENDING") // PENDING, ACCEPTED, DENIED
+  answersJson String
+  reviewedBy  String?
+  denyReason  String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  reviewedAt  DateTime?
+
+  @@index([guildId, userId])
 }
 
 model ModerationCase {
