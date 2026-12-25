@@ -3,10 +3,12 @@ services:
     name: discord-ticketing-bot
     runtime: node
     plan: free
-    buildCommand: npm ci && npx prisma generate
-    startCommand: npm start
+    buildCommand: bun install --frozen-lockfile && bunx prisma generate
+    startCommand: bun run src/index.js
     healthCheckPath: /health
     envVars:
+      - key: BUN_VERSION
+        value: 1.5.0
       - key: DISCORD_TOKEN
         sync: false
       - key: CLIENT_ID

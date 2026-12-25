@@ -2,7 +2,8 @@ const { SlashCommandBuilder } = require('discord.js');
 const { PrismaClient } = require('@prisma/client');
 require('dotenv').config();
 
-const requiredEnv = ['DISCORD_TOKEN', 'CLIENT_ID', 'DATABASE_URL', 'OPENAI_API_KEY', 'OPENAI_MODEL'];
+// OPENAI_* are optional at runtime: AI commands fall back gracefully when the model is unconfigured.
+const requiredEnv = ['DISCORD_TOKEN', 'CLIENT_ID', 'DATABASE_URL'];
 
 async function validate() {
     console.log('--- Starting Verification ---');
@@ -15,6 +16,9 @@ async function validate() {
         }
     }
     console.log('✅ Environment variables validated.');
+    if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL) {
+        console.warn('⚠️ OPENAI_API_KEY/OPENAI_MODEL not set — AI commands will use graceful fallbacks.');
+    }
 
     // 2. Validate DB
     const prisma = new PrismaClient();

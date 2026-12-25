@@ -10,37 +10,27 @@ jobs:
   validate:
     runs-on: ubuntu-latest
 
+    env:
+      # Dummy URL so Prisma can validate/generate without a live database.
+      DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/discord_bot?schema=public"
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20 LTS
-        uses: actions/setup-node@v4
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          node-version: '20'
-          cache: 'npm'
+          bun-version: 1.5.0
 
       - name: Install dependencies
-        run: npm ci
+        run: bun install --frozen-lockfile
 
-      - name: Check JS syntax
-        run: |
-          if [ -d "src" ]; then
-            find src -name "*.js" -exec node -c {} +
-          else
-            echo "src/ directory not found, checking root JS files."
-            node -c *.js 2>/dev/null || true
-          fi
+      - name: Generate Prisma client
+        run: bunx prisma generate
 
       - name: Validate Prisma schema
-        run: npx prisma validate
+        run: bunx prisma validate
 
       - name: Run tests
-        run: |
-          if [ -d "tests" ] && [ -n "$(find tests -name '*.test.js' -o -name '*.spec.js' 2>/dev/null)" ]; then
-            node --test tests/
-          elif [ -n "$(find . -maxdepth 2 -name '*.test.js' 2>/dev/null)" ]; then
-            node --test
-          else
-            echo "No test files found; skipping tests."
-          fi
+        run: bun test

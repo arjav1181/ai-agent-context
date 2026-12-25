@@ -51,7 +51,15 @@ async function callLlm(messages, options = {}) {
         }
 
         const data = await response.json();
-        return data.choices?.[0]?.message?.content || '';
+        const choice = data.choices?.[0];
+        const content = choice?.message?.content;
+        if (Array.isArray(content)) {
+            return content.map((part) => (typeof part === 'string' ? part : part?.text || part?.content || '')).join('');
+        }
+        if (typeof content === 'string') return content;
+        if (typeof choice?.text === 'string') return choice.text;
+        if (typeof choice?.delta?.content === 'string') return choice.delta.content;
+        return '';
     } catch (err) {
         clearTimeout(timeoutId);
         if (err.name === 'AbortError') {

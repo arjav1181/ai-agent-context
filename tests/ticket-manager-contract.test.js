@@ -16,12 +16,14 @@ const prismaClientResolved = require.resolve('@prisma/client');
 function loadTicketManagerWithMockPrisma({
     tickets = [],
     guildConfigs = [],
+    ticketTypeConfigs = [],
     ticketMessages = [],
     delayMs = 0,
 } = {}) {
     const state = {
         tickets: tickets.map((t) => ({ ...t })),
         guildConfigs: guildConfigs.map((g) => ({ ...g })),
+        ticketTypeConfigs: ticketTypeConfigs.map((g) => ({ ...g })),
         ticketMessages: ticketMessages.map((m) => ({ ...m })),
         calls: {
             ticketFindFirst: [],
@@ -105,6 +107,15 @@ function loadTicketManagerWithMockPrisma({
                 return found ? { ...found } : null;
             },
         },
+        ticketTypeConfig: {
+            async findUnique({ where } = {}) {
+                const key = where?.guildId_typeKey || {};
+                const found = state.ticketTypeConfigs.find(
+                    (g) => g.guildId === key.guildId && g.typeKey === key.typeKey,
+                );
+                return found ? { ...found } : null;
+            },
+        },
         ticketMessage: {
             async create({ data }) {
                 state.calls.ticketMessageCreate.push(data);
@@ -148,6 +159,8 @@ function makeInteraction({
     roles = [],
     isAdmin = false,
     embed = null,
+    values = [],
+    customId = '',
 } = {}) {
     const replies = [];
     const updates = [];
@@ -178,10 +191,13 @@ function makeInteraction({
         },
         channel: {
             id: channelId,
+            name: 'ticket-general-alice',
             messages: {
                 fetch: async () => new Map(),
             },
         },
+        values,
+        customId,
         client: {
             user: { id: 'bot-1' },
         },
@@ -281,7 +297,7 @@ test('PASSING: handleTicketClaim returns ephemeral error when ticket is missing'
     assert.match(replies[0].content, /not found/i);
 });
 
-test('PASSING: handleTicketClose enforces staff-only close (rejects ticket author without modRole/Admin)', async () => {
+test('PASSING: handleTicketClose lets the ticket creator close their own ticket (with outcome choices)', async () => {
     const { ticketManager, state } = loadTicketManagerWithMockPrisma({
         guildConfigs: [{ id: 'guild-1', modRoleId: 'role-mod' }],
         tickets: [{ id: 't-1', guildId: 'guild-1', channelId: 'chan-1', authorId: 'user-1', status: 'OPEN' }],
@@ -290,9 +306,27 @@ test('PASSING: handleTicketClose enforces staff-only close (rejects ticket autho
 
     await ticketManager.handleTicketClose(interaction);
 
-    assert.equal(state.tickets[0].status, 'OPEN', 'Non-staff must not close ticket');
+    assert.equal(state.tickets[0].status, 'CLOSED', 'Creator should be able to close their own ticket');
+    assert.equal(replies.length, 1);
+    const buttonIds = (replies[0].components?.[0]?.components || []).map((c) => c.data?.custom_id || c.data?.customId || c.customId);
+    assert.ok(buttonIds.includes('close_outcome_delete'), 'Close reply should offer Delete outcome');
+    assert.ok(buttonIds.includes('close_outcome_lock'), 'Close reply should offer Lock outcome');
+    assert.ok(buttonIds.includes('close_outcome_archive'), 'Close reply should offer Archive outcome');
+});
+
+test('PASSING: handleTicketClose rejects a non-staff non-creator', async () => {
+    const { ticketManager, state } = loadTicketManagerWithMockPrisma({
+        guildConfigs: [{ id: 'guild-1', modRoleId: 'role-mod' }],
+        tickets: [{ id: 't-1', guildId: 'guild-1', channelId: 'chan-1', authorId: 'user-1', status: 'OPEN' }],
+    });
+    const { interaction, replies } = makeInteraction({ guildId: 'guild-1', channelId: 'chan-1', userId: 'user-2' });
+
+    await ticketManager.handleTicketClose(interaction);
+
+    assert.equal(state.tickets[0].status, 'OPEN', 'Non-staff non-creator must not close ticket');
+    assert.equal(replies.length, 1);
     assert.equal(replies[0].ephemeral, true);
-    assert.match(replies[0].content, /only support staff/i);
+    assert.match(replies[0].content, /ticket creator/i);
 });
 
 test('PASSING: handleTicketClose lets modRole staff mark ticket CLOSED with closedAt (no hard delete)', async () => {
@@ -300,7 +334,7 @@ test('PASSING: handleTicketClose lets modRole staff mark ticket CLOSED with clos
         guildConfigs: [{ id: 'guild-1', modRoleId: 'role-mod' }],
         tickets: [{ id: 't-1', guildId: 'guild-1', channelId: 'chan-1', authorId: 'user-1', status: 'OPEN' }],
     });
-    const { interaction, followUps } = makeInteraction({
+    const { interaction, replies } = makeInteraction({
         guildId: 'guild-1',
         channelId: 'chan-1',
         userId: 'staff-1',
@@ -311,7 +345,9 @@ test('PASSING: handleTicketClose lets modRole staff mark ticket CLOSED with clos
 
     assert.equal(state.tickets[0].status, 'CLOSED');
     assert.ok(state.tickets[0].closedAt instanceof Date);
-    assert.equal(followUps.length, 1);
+    // New contract: close replies once with staff outcome buttons (Delete/Lock/Archive).
+    const buttonIds = (replies[0].components?.[0]?.components || []).map((c) => c.data?.custom_id || c.data?.customId || c.customId);
+    assert.ok(buttonIds.includes('close_outcome_delete') && buttonIds.includes('close_outcome_lock') && buttonIds.includes('close_outcome_archive'));
 });
 
 test('PASSING: handleTicketClose lets Administrator mark ticket CLOSED even without modRole', async () => {
@@ -496,4 +532,59 @@ test('QA GATE: ticketManager.js implements transcript logging (TicketMessage per
         usesTicketMessage || usesLogChannel || usesTranscriptTemplate,
         'MISSING: ticketManager.js does not persist TicketMessage rows, log to logChannelId, or render transcriptTemplate.html'
     );
+});
+
+// ---------------------------------------------------------------------------
+// Beast rebuild: ticket types, routing, and close outcomes
+// ---------------------------------------------------------------------------
+
+test('handleTicketCreate routes REPORT tickets to their configured category/mod role', async () => {
+    const { ticketManager, state } = loadTicketManagerWithMockPrisma({
+        guildConfigs: [{ id: 'guild-1', modRoleId: 'role-default', ticketCategoryId: 'cat-default' }],
+        ticketTypeConfigs: [{ guildId: 'guild-1', typeKey: 'REPORT', categoryId: 'cat-report', modRoleId: 'role-report' }],
+    });
+    const { interaction, createdChannels } = makeInteraction({ guildId: 'guild-1', userId: 'user-9', values: ['REPORT'] });
+
+    await ticketManager.handleTicketCreate(interaction);
+
+    assert.equal(createdChannels.length, 1);
+    assert.equal(createdChannels[0].opts.parent, 'cat-report');
+    const overwrites = createdChannels[0].opts.permissionOverwrites;
+    assert.ok(overwrites.some((o) => o.id === 'role-report'), 'per-type mod role should get access');
+    assert.equal(state.tickets[0].ticketType, 'REPORT');
+});
+
+test('handleTicketCreate ignores a configured parent that is not a category channel', async () => {
+    const { ticketManager, state } = loadTicketManagerWithMockPrisma({
+        guildConfigs: [{ id: 'guild-1', modRoleId: 'role-mod', ticketCategoryId: 'chan-text-not-category' }],
+    });
+    const { interaction, createdChannels } = makeInteraction({ guildId: 'guild-1', userId: 'user-10' });
+    interaction.guild.channels.cache = { get: () => ({ type: 0 }) }; // text channel, not GuildCategory (4)
+
+    await ticketManager.handleTicketCreate(interaction);
+
+    assert.equal(createdChannels.length, 1);
+    assert.equal(createdChannels[0].opts.parent, undefined, 'non-category parent must be ignored');
+    assert.equal(state.tickets[0].status, 'OPEN');
+});
+
+test('handleTicketCloseOutcome Delete is staff-only and deletes the channel for staff', async () => {
+    const { ticketManager } = loadTicketManagerWithMockPrisma({
+        guildConfigs: [{ id: 'guild-1', modRoleId: 'role-mod' }],
+        tickets: [{ id: 't-1', guildId: 'guild-1', channelId: 'chan-del', authorId: 'user-1', status: 'CLOSED' }],
+    });
+
+    // Creator (non-staff) is denied.
+    let deleted = false;
+    const creator = makeInteraction({ guildId: 'guild-1', channelId: 'chan-del', userId: 'user-1', customId: 'close_outcome_delete' });
+    creator.interaction.channel.delete = async () => { deleted = true; };
+    await ticketManager.handleTicketCloseOutcome(creator.interaction);
+    assert.equal(deleted, false, 'Creator must not delete via outcome button');
+    assert.match(creator.replies[0].content, /staff/i);
+
+    // Staff can delete.
+    const staff = makeInteraction({ guildId: 'guild-1', channelId: 'chan-del', userId: 'staff-1', roles: ['role-mod'], customId: 'close_outcome_delete' });
+    staff.interaction.channel.delete = async () => { deleted = true; };
+    await ticketManager.handleTicketCloseOutcome(staff.interaction);
+    assert.equal(deleted, true, 'Staff delete outcome should delete the channel');
 });

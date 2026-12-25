@@ -18,20 +18,24 @@ async function logTicketTranscript(channel, ticket, guildConfig) {
             createdAt: m.createdAt
         }));
 
-        const { htmlBuffer } = createTranscriptBuffers(transcriptMessages, {
+        const { htmlBuffer, plainBuffer } = createTranscriptBuffers(transcriptMessages, {
             id: ticket.id,
             guildId: ticket.guildId,
             authorId: ticket.authorId,
             createdAt: ticket.createdAt
         });
 
-        const attachment = new AttachmentBuilder(htmlBuffer, { name: `transcript-${ticket.id}.html` });
+        const files = [new AttachmentBuilder(plainBuffer, { name: `transcript-${ticket.id}.txt` })];
+        if (guildConfig.transcriptHtmlEnabled !== false) {
+            files.push(new AttachmentBuilder(htmlBuffer, { name: `transcript-${ticket.id}.html` }));
+        }
         await logChannel.send({
             content: `📄 Transcript for ticket <#${ticket.channelId}> (Author: <@${ticket.authorId}>)`,
-            files: [attachment]
+            files,
+            allowedMentions: { parse: [] },
         });
     } catch (error) {
-        console.error('Failed to generate/log transcript:', error);
+        console.error('Failed to generate/log transcript:', String(error?.message || error).slice(0, 300));
     }
 }
 

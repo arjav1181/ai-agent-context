@@ -13,7 +13,7 @@ Render offers a Free Web Service plan that is perfect for testing, but has some 
 2. Sign in to the [Render Dashboard](https://dashboard.render.com/).
 3. Click **New +** and select **Blueprint**.
 4. Connect your repository containing `render.yaml`.
-5. Render will automatically parse `render.yaml` and create a **Web Service** named `discord-ticketing-bot`.
+5. Render will automatically parse `render.yaml` and create a **Web Service** named `discord-ticketing-bot`. The blueprint uses Bun (`bun install --frozen-lockfile && bunx prisma generate` to build, `bun run src/index.js` to start); Bun is pinned via `.bun-version`/`BUN_VERSION` and included because `bun.lock` is present.
 6. Configure the required environment variables in the Render Dashboard under **Environment**:
    - `DISCORD_TOKEN`: Your Discord Bot Token.
    - `CLIENT_ID`: Your Discord application's Client ID.
@@ -21,7 +21,7 @@ Render offers a Free Web Service plan that is perfect for testing, but has some 
    - `OPENAI_API_KEY`: Your OpenAI API key.
    - `OPENAI_BASE_URL`: Left as default (`https://abc1181-omniroute.hf.space/v1`).
    - `OPENAI_MODEL`: Left as default (`auto/best-free`).
-7. Once deployed, the bot registers its slash commands `/ticket-panel`, `/mod-ai`, and `/fun-ai` globally. Use the `/setup` commands and configure the required settings to start managing tickets.
+7. Once deployed, the bot registers its slash commands globally: `/ticket-panel`, `/mod-ai`, `/fun-ai`, `/setup`, and `/moderate`. Run `/setup` (admin only) to configure the ticket category, archive category, log/mod-log channels, and moderator role before opening tickets. Note: Prisma now uses PostgreSQL via `DATABASE_URL` — run `bunx prisma db push` against your production database before first use.
 
 ---
 

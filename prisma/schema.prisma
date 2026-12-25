@@ -3,30 +3,51 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
-  url      = "file:./dev.db"
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
 }
 
 model GuildConfig {
-  id               String   @id // Discord Guild ID
-  prefix           String   @default("!")
-  ticketCategoryId String?
-  logChannelId     String?
-  modRoleId        String?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  id                String   @id // Discord Guild ID
+  prefix            String   @default("!")
+  ticketCategoryId  String?
+  supportChannelId  String?
+  archiveCategoryId String?
+  logChannelId      String?
+  modLogChannelId   String?
+  modRoleId         String?
+  funSwearEnabled   Boolean  @default(true)
+  transcriptHtmlEnabled Boolean @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+model TicketTypeConfig {
+  id         String   @id @default(uuid())
+  guildId    String
+  typeKey    String // GENERAL, REPORT, BILLING, APPEAL
+  label      String?
+  categoryId String?
+  modRoleId  String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([guildId, typeKey])
 }
 
 model Ticket {
-  id          String   @id @default(uuid())
-  guildId     String
-  channelId   String   @unique
-  authorId    String
-  claimedBy   String?
-  status      String   @default("OPEN") // OPEN, CLAIMED, CLOSED
-  createdAt   DateTime @default(now())
-  closedAt    DateTime?
-  messages    TicketMessage[]
+  id           String    @id @default(uuid())
+  guildId      String
+  channelId    String    @unique
+  authorId     String
+  ticketType   String    @default("GENERAL")
+  claimedBy    String?
+  status       String    @default("OPEN") // OPEN, CLAIMED, CLOSED
+  closeOutcome String? // DELETE, LOCK, ARCHIVE, AUTO_INACTIVE
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  closedAt     DateTime?
+  messages     TicketMessage[]
 }
 
 model TicketMessage {
@@ -48,4 +69,16 @@ model MemberGameSession {
   updatedAt DateTime @updatedAt
 
   @@unique([userId, guildId, gameType])
+}
+
+model ModerationCase {
+  id          String   @id @default(uuid())
+  guildId     String
+  userId      String
+  moderatorId String
+  action      String // WARN, TIMEOUT, KICK, BAN, PURGE
+  reason      String?
+  createdAt   DateTime @default(now())
+
+  @@index([guildId, userId])
 }
