@@ -11,6 +11,8 @@ const setupCommand = require('../src/commands/ticketing/setup');
 const moderateCommand = require('../src/commands/moderation/moderate');
 const swearCommand = require('../src/commands/fun/swear');
 const transcriptCommand = require('../src/commands/transcript/transcript');
+const leaderboardCommand = require('../src/commands/fun/leaderboard');
+const { trySpendLlmCall, getLlmBudgetCount, resetLlmBudget } = require('../src/utils/llmBudget');
 const { getAllowedGuildIds, isGuildAllowed } = require('../src/utils/allowlist');
 
 const BOT_ROOT = path.resolve(__dirname, '..');
@@ -71,7 +73,7 @@ test('src/index.js enforces maxLength <= 500 on every slash command string optio
     const commandsMatch = source.match(/const\s+commands\s*=\s*(\[[\s\S]*?\n\]);/);
     assert.ok(commandsMatch, 'Could not locate `const commands = [...]` in src/index.js');
 
-    const commands = vm.runInNewContext(`(${commandsMatch[1]})`, { SlashCommandBuilder, setupCommand, moderateCommand, swearCommand, transcriptCommand });
+    const commands = vm.runInNewContext(`(${commandsMatch[1]})`, { SlashCommandBuilder, setupCommand, moderateCommand, swearCommand, transcriptCommand, leaderboardCommand });
     assert.ok(Array.isArray(commands) && commands.length >= 5, 'Expected ticket-panel/mod-ai/fun-ai/setup/moderate commands');
 
     // Recursively check every string option (including /setup and /moderate subcommands) for a bounded max_length.
@@ -207,4 +209,21 @@ test('src/index.js dispatch uses the discord.js 14.29 select-menu API (isStringS
     const source = fs.readFileSync(INDEX_PATH, 'utf8');
     assert.match(source, /isStringSelectMenu\(\)/, 'must call isStringSelectMenu() for select interactions');
     assert.match(source, /isStringSelectInteraction/, 'dispatch must branch on the computed select flag');
+});
+
+test('per-guild LLM budget allows up to the hourly limit, then blocks', () => {
+    const original = process.env.FUN_AI_GUILD_HOURLY_LIMIT;
+    try {
+        resetLlmBudget();
+        process.env.FUN_AI_GUILD_HOURLY_LIMIT = '2';
+        assert.equal(trySpendLlmCall('guild-budget-test'), true);
+        assert.equal(trySpendLlmCall('guild-budget-test'), true);
+        assert.equal(getLlmBudgetCount('guild-budget-test'), 2);
+        assert.equal(trySpendLlmCall('guild-budget-test'), false);
+        assert.equal(trySpendLlmCall('guild-budget-other'), true, 'other guilds have their own window');
+    } finally {
+        if (original === undefined) delete process.env.FUN_AI_GUILD_HOURLY_LIMIT;
+        else process.env.FUN_AI_GUILD_HOURLY_LIMIT = original;
+        resetLlmBudget();
+    }
 });

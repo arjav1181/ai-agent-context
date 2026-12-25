@@ -7,6 +7,7 @@ const setupCommand = require('./commands/ticketing/setup');
 const moderateCommand = require('./commands/moderation/moderate');
 const swearCommand = require('./commands/fun/swear');
 const transcriptCommand = require('./commands/transcript/transcript');
+const leaderboardCommand = require('./commands/fun/leaderboard');
 const { startHealthServer } = require('./utils/healthServer');
 const { getAllowedGuildIds, isGuildAllowed } = require('./utils/allowlist');
 require('dotenv').config();
@@ -50,6 +51,7 @@ const commands = [
     moderateCommand.data.toJSON(),
     swearCommand.data.toJSON(),
     transcriptCommand.data.toJSON(),
+    leaderboardCommand.data.toJSON(),
     new SlashCommandBuilder()
         .setName('staff-panel')
         .setDescription('Deploy the staff application panel in this channel (admins/mods).')
@@ -183,6 +185,8 @@ Choose a ticket type below and our team will assist you shortly.
                 await transcriptCommand.execute(interaction);
             } else if (interaction.commandName === 'staff-panel') {
                 await handleStaffPanelCommand(interaction);
+            } else if (interaction.commandName === 'leaderboard') {
+                await leaderboardCommand.execute(interaction);
             }
         } else if (isStringSelectInteraction) {
             if (String(interaction.customId).startsWith('setup_')) {

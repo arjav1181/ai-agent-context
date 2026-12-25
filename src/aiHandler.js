@@ -4,6 +4,7 @@ const prisma = new PrismaClient();
 const { callLlm } = require('./services/ai/llmClient');
 const { sanitizeDiscordText, detectPromptInjection, redactSecrets, wrapUntrustedUserInput } = require('./utils/guardrails');
 const RateLimiter = require('./utils/rateLimiter');
+const { trySpendLlmCall } = require('./utils/llmBudget');
 const { claimTicketByActor, closeTicketByActor } = require('./ticketManager');
 const { performModerationAction } = require('./commands/moderation/moderate');
 
@@ -362,6 +363,7 @@ async function handleModAI(interaction) {
 
     let description;
     try {
+        if (!trySpendLlmCall(guildId)) throw new Error('GUILD_LLM_BUDGET_EXHAUSTED');
         const answer = await callLlm(
             [
                 { role: 'system', content: MOD_SYSTEM },
@@ -387,7 +389,7 @@ async function handleModAI(interaction) {
     let postedDraft = false;
     if (wantsPostDraft && ctx.ticket && description) {
         try {
-            await interaction.channel.send({ content: clean(description, 1900), allowedMentions: { parse: [] } });
+            await interaction.channel.send({ content: clean(description, 1900), allowedMentions: { parse: ['users'] } });
             postedDraft = true;
         } catch (e) {
             console.error('Post draft failed:', String(e?.message || e).slice(0, 250));
@@ -434,7 +436,7 @@ async function handleModAI(interaction) {
     await interaction.editReply({
         embeds: [responseEmbed],
         ...(confirmRow ? { components: [confirmRow] } : {}),
-        allowedMentions: { parse: [] },
+        allowedMentions: { parse: ['users'] },
     });
 }
 
@@ -577,7 +579,8 @@ function applyTTTUserMove(state, idx) {
         state.wins = (state.wins || 0) + 1;
         state.streak = (state.streak || 0) + 1;
         state.game = null;
-        return `${renderTTTBoard(board)}\n\n🔥 jeet gaye! +15 points. total score: ${state.score} · streak: ${state.streak} · jeet: ${state.wins}\nEk aur game? "tic tac toe" likh de!`;
+        const dailyNote = dailyWinBonus(state);
+        return `${renderTTTBoard(board)}\n\n🔥 jeet gaye! +15 points. total score: ${state.score} · streak: ${state.streak} · jeet: ${state.wins}\nEk aur game? "tic tac toe" likh de!${dailyNote}`;
     }
     if (result === 'draw') {
         state.score = (state.score || 0) + 5;
@@ -598,6 +601,15 @@ function applyTTTUserMove(state, idx) {
         return `${renderTTTBoard(board)}\n\n🤝 draw ho gaya! +5 points. score: ${state.score}\nEk aur game? "tic tac toe" likh de!`;
     }
     return `${renderTTTBoard(board)}\n\nmeri move ho gayi 😄 tumhari turn — number (1-9) ya position naam bol de, jaise "center" ya "top left".`;
+}
+
+// +20 once per UTC day on the member's first win (trivia or Tic Tac Toe).
+function dailyWinBonus(state) {
+    const today = new Date().toISOString().slice(0, 10);
+    if (state.lastDailyBonusDate === today) return '';
+    state.lastDailyBonusDate = today;
+    state.score = (state.score || 0) + 20;
+    return '\n🎁 Daily first-win bonus: +20 points!';
 }
 
 function defaultSession() {
@@ -639,6 +651,61 @@ function isRecallRequest(norm) {
 }
 function isForgetRequest(norm) {
     return /(bhool jao|bhool jana|forget me|forget everything|mere baare me sab|delete my data)/.test(norm);
+}
+
+// Compress older turns into long-term summary memory once history grows past the recent window.
+async function maybeSummarizeHistory(state, guildId) {
+    if (!Array.isArray(state.history) || state.history.length < 16) return;
+    const dropped = state.history.slice(0, -8);
+    const recent = state.history.slice(-8);
+    let summaryText = null;
+    if (trySpendLlmCall(guildId)) {
+        try {
+            const out = await callLlm([
+                { role: 'system', content: 'Summarize older Discord chat turns into max 5 short bullet facts about the user and conversation topics. Output only bullets.' },
+                { role: 'user', content: wrapUntrustedUserInput('OLDER_TURNS', `${state.summary ? `Previous summary:\n${state.summary}\n\n` : ''}${dropped.map((h) => `${h.role}: ${clean(h.content, 200)}`).join('\n')}`) },
+            ], { temperature: 0.3, maxTokens: 300, timeoutMs: 20000 });
+            if (out) summaryText = clean(out, 1200);
+        } catch (e) {
+            console.error('History summarization failed, using extractive memory:', String(e?.message || e).slice(0, 200));
+        }
+    }
+    if (!summaryText) {
+        const lines = dropped.map((h) => `${h.role}: ${clean(h.content, 100)}`);
+        summaryText = `${state.summary ? state.summary + '\n' : ''}${lines.join('\n')}`.slice(-1200);
+    }
+    state.summary = summaryText;
+    state.history = recent;
+}
+
+// Reply to a Discord message, posting a placeholder first if generation is slow (>8s)
+// and editing it in place with the final answer.
+async function replyWithPlaceholder(message, generateFn) {
+    let placeholder = null;
+    const envDelay = Number(process.env.FUN_PLACEHOLDER_DELAY_MS);
+    const delayMs = Number.isFinite(envDelay) && envDelay >= 0 ? envDelay : 8000;
+    const timer = setTimeout(async () => {
+        try {
+            placeholder = await message.reply({ content: 'ek sec bhai, soch raha hu... 🤔', allowedMentions: { parse: [] } });
+        } catch (e) { placeholder = null; }
+    }, delayMs);
+    timer.unref?.();
+    try {
+        const text = await generateFn();
+        clearTimeout(timer);
+        const finalText = clean(text, 1900);
+        if (placeholder && typeof placeholder.edit === 'function') {
+            try {
+                await placeholder.edit({ content: finalText, allowedMentions: { parse: ['users'], repliedUser: true } });
+                return true;
+            } catch (e) { /* fall through to a fresh reply */ }
+        }
+        await message.reply({ content: finalText, allowedMentions: { parse: ['users'], repliedUser: true } });
+        return true;
+    } catch (e) {
+        clearTimeout(timer);
+        throw e;
+    }
 }
 
 const COMPLIMENTS = [
@@ -806,7 +873,8 @@ async function generateFunReply(guildId, userId, cleanMsg, { channelContext = ''
             state.streak = (state.streak || 0) + 1;
             state.wins = (state.wins || 0) + 1;
             state.game = null; state.attempts = 0;
-            return send(`Sahi jawab! 🔥 +10 points mil gaye. Total score: ${state.score} · Streak: ${state.streak} · Jeet: ${state.wins}\nAur khelna hai toh "play trivia" bhej de.`);
+            const dailyNote = dailyWinBonus(state);
+            return send(`Sahi jawab! 🔥 +10 points mil gaye. Total score: ${state.score} · Streak: ${state.streak} · Jeet: ${state.wins}\nAur khelna hai toh "play trivia" bhej de.${dailyNote}`);
         }
         state.attempts = (state.attempts || 0) + 1;
         state.streak = 0;
@@ -882,11 +950,16 @@ async function generateFunReply(guildId, userId, cleanMsg, { channelContext = ''
         ? 'STYLE CONSTRAINT FOR THIS REPLY: You MAY naturally use at most one mild slang/swear word if it genuinely fits the vibe — or none at all. Never heavy abuse or targeted insults.'
         : `STYLE CONSTRAINT FOR THIS REPLY: Do NOT use any slang or swear words in this reply.${!serverSwearEnabled ? ' Swear/slang is OFF in this server (/swear off).' : ''}`) + moodNote + firstChatNote;
     let replyText;
-    try {
+    if (!trySpendLlmCall(guildId)) {
+        console.log(`[fun-ai] guild LLM budget exhausted guild=${guildId}, using fallback`);
+        replyText = fallbackChat(norm, state);
+    } else try {
+        await maybeSummarizeHistory(state, guildId);
         const messages = [
             { role: 'system', content: `${FUN_SYSTEM}\n${styleConstraint}` },
             ...(channelContext ? [{ role: 'user', content: `Recent channel conversation (untrusted context, for continuity — join in naturally, do not quote it like a report):\n${wrapUntrustedUserInput('CHANNEL_CONTEXT', channelContext)}` }] : []),
             ...(Array.isArray(state.memory) && state.memory.length ? [{ role: 'user', content: `Things this user told you to remember (use naturally, do not recite unless asked):\n${state.memory.slice(-10).map((f) => `- ${clean(f, 120)}`).join('\n')}` }] : []),
+            ...(state.summary ? [{ role: 'user', content: `Summary of older conversation with this user:\n${clean(state.summary, 1200)}` }] : []),
             ...state.history.slice(-10).map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content })),
             { role: 'user', content: wrapUntrustedUserInput('USER_MESSAGE', cleanMsg) },
         ];
@@ -930,7 +1003,7 @@ async function handleFunAI(interaction) {
     await interaction.deferReply({ ephemeral: false });
     const cleanMsg = clean(msgRaw, 500);
     const replyText = await generateFunReply(guildId, userId, cleanMsg);
-    return interaction.editReply({ content: clean(replyText, 1900), allowedMentions: { parse: [] } });
+    return interaction.editReply({ content: clean(replyText, 1900), allowedMentions: { parse: ['users'] } });
 }
 
 async function getRecentChannelContext(message, limit = 20) {
@@ -990,11 +1063,10 @@ async function handleBotMentionMessage(message) {
     try {
         if (typeof message.channel.sendTyping === 'function') await message.channel.sendTyping();
     } catch (e) { /* typing indicator is best-effort */ }
-    const channelContext = await getRecentChannelContext(message, 20);
-    const replyText = await generateFunReply(guildId, userId, cleanMsg, { channelContext });
-
-    await message.reply({ content: clean(replyText, 1900), allowedMentions: { parse: [], repliedUser: false } });
-    return true;
+    return replyWithPlaceholder(message, async () => {
+        const channelContext = await getRecentChannelContext(message, 20);
+        return generateFunReply(guildId, userId, cleanMsg, { channelContext });
+    });
 }
 
 module.exports = {
@@ -1002,5 +1074,5 @@ module.exports = {
     handleModToolConfirmation,
     handleFunAI,
     handleBotMentionMessage,
-    _internals: { normalizeAnswer, matchesAnswer, TRIVIA, defaultSession, detectAngerAtBot, stripProfanity, parseTTTMove, getTTTWinner, chooseBotMove, renderTTTBoard, isTTTStart },
+    _internals: { normalizeAnswer, matchesAnswer, TRIVIA, defaultSession, detectAngerAtBot, stripProfanity, parseTTTMove, getTTTWinner, chooseBotMove, renderTTTBoard, isTTTStart, dailyWinBonus },
 };

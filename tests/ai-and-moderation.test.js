@@ -14,12 +14,14 @@ const aiHandlerResolved = require.resolve('../src/aiHandler');
 const moderateResolved = require.resolve('../src/commands/moderation/moderate');
 const swearResolved = require.resolve('../src/commands/fun/swear');
 const transcriptResolved = require.resolve('../src/commands/transcript/transcript');
+const leaderboardResolved = require.resolve('../src/commands/fun/leaderboard');
 const origPrisma = require.cache[prismaResolved];
 const origLlm = require.cache[llmResolved];
 const origAi = require.cache[aiHandlerResolved];
 const origMod = require.cache[moderateResolved];
 const origSwear = require.cache[swearResolved];
 const origTranscript = require.cache[transcriptResolved];
+const origLeaderboard = require.cache[leaderboardResolved];
 
 let llmImpl = async () => 'mock llm reply';
 const llmCalls = [];
@@ -130,6 +132,20 @@ delete require.cache[transcriptResolved];
 require.cache[prismaResolved] = { exports: { PrismaClient: function MockPrismaClient4() { return mockPrismaTranscript; } } };
 const transcriptCommand = require('../src/commands/transcript/transcript');
 
+// --- leaderboard mocks ---
+const leaderboardRows = [
+    { userId: 'mod-user-1', score: 120, stateJson: JSON.stringify({ wins: 9, streak: 3 }) },
+    { userId: 'user-1', score: 50, stateJson: JSON.stringify({ wins: 2, streak: 0 }) },
+];
+const mockPrismaLeaderboard = {
+    memberGameSession: {
+        async findMany() { return [...leaderboardRows]; },
+    },
+};
+delete require.cache[leaderboardResolved];
+require.cache[prismaResolved] = { exports: { PrismaClient: function MockPrismaLeaderboard() { return mockPrismaLeaderboard; } } };
+const leaderboardCommand = require('../src/commands/fun/leaderboard');
+
 // restore real cache entries (already-loaded modules keep their mock references)
 if (origPrisma) require.cache[prismaResolved] = origPrisma; else delete require.cache[prismaResolved];
 if (origLlm) require.cache[llmResolved] = origLlm; else delete require.cache[llmResolved];
@@ -137,8 +153,10 @@ if (origAi) require.cache[aiHandlerResolved] = origAi; else delete require.cache
 if (origMod) require.cache[moderateResolved] = origMod; else delete require.cache[moderateResolved];
 if (origSwear) require.cache[swearResolved] = origSwear; else delete require.cache[swearResolved];
 if (origTranscript) require.cache[transcriptResolved] = origTranscript; else delete require.cache[transcriptResolved];
+if (origLeaderboard) require.cache[leaderboardResolved] = origLeaderboard; else delete require.cache[leaderboardResolved];
 
 const { logTicketTranscript } = require('../src/utils/transcriptLogger');
+const { resetLlmBudget } = require('../src/utils/llmBudget');
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -462,7 +480,8 @@ test('/fun-ai starts a persistent trivia game and awards points for the correct 
     await handleFunAI(second.interaction);
     assert.match(second.edits[0].content, /\+10 points|Sahi jawab/i);
     const after = JSON.parse(aiSessions.get('fun-trivia-1|guild-ai|fun-ai').stateJson);
-    assert.equal(after.score, 10);
+    assert.equal(after.score, 30); // 10 trivia points + 20 daily first-win bonus
+    assert.match(second.edits[0].content, /Daily first-win bonus/);
     assert.equal(after.game, null);
 });
 
@@ -597,6 +616,68 @@ test('fun fallback greeting does not pitch trivia or games', async () => {
     await handleFunAI(interaction);
     assert.match(edits[0].content, /Hii/);
     assert.doesNotMatch(edits[0].content, /trivia|game khelein|play trivia/i);
+});
+
+test('older chat history is summarized into long-term memory before chatting', async () => {
+    const history = Array.from({ length: 16 }, (_, i) => ({
+        role: i % 2 ? 'assistant' : 'user',
+        content: `turn ${i} humne cricket aur exam ki baat ki`,
+    }));
+    seedFunSession('summary-1', { history });
+    llmImpl = async (messages) => {
+        const sys = String(messages[0]?.content || '');
+        if (/Summarize older/.test(sys)) return '- User likes cricket\n- User is preparing for an exam';
+        return 'samajh gaya, exam ki taiyari kaisi chal rahi hai?';
+    };
+    const { interaction, edits } = makeAIInteraction({ userId: 'summary-1', message: 'aur batao' });
+    await handleFunAI(interaction);
+    assert.match(edits[0].content, /exam/);
+    assert.match(getFunState('summary-1').summary || '', /cricket/);
+    assert.match(JSON.stringify(llmCalls.at(-1).messages), /Summary of older conversation/);
+});
+
+test('per-guild LLM budget caps fun chat calls within the hour', async () => {
+    resetLlmBudget();
+    const prev = process.env.FUN_AI_GUILD_HOURLY_LIMIT;
+    process.env.FUN_AI_GUILD_HOURLY_LIMIT = '1';
+    llmCalls.length = 0;
+    llmImpl = async () => 'budget mock reply';
+    try {
+        const first = makeAIInteraction({ userId: 'budget-1', message: 'hello dost kya haal hai' });
+        await handleFunAI(first.interaction);
+        assert.match(first.edits[0].content, /budget mock reply/);
+        const second = makeAIInteraction({ userId: 'budget-2', message: 'hello dost kya haal hai' });
+        await handleFunAI(second.interaction);
+        assert.equal(llmCalls.length, 1, 'second call in same guild/hour should not reach the LLM');
+        assert.doesNotMatch(second.edits[0].content, /budget mock reply/);
+    } finally {
+        if (prev === undefined) delete process.env.FUN_AI_GUILD_HOURLY_LIMIT;
+        else process.env.FUN_AI_GUILD_HOURLY_LIMIT = prev;
+        resetLlmBudget();
+    }
+});
+
+test('slow mention replies post a placeholder then edit it in place with user pings allowed', async () => {
+    const prevDelay = process.env.FUN_PLACEHOLDER_DELAY_MS;
+    process.env.FUN_PLACEHOLDER_DELAY_MS = '10';
+    llmImpl = async () => { await new Promise((r) => setTimeout(r, 60)); return 'slow real reply'; };
+    const { message, replies } = makeMentionMessage({ userId: 'mention-slow-1', content: '<@bot-1> hello dost' });
+    const placeholderEdits = [];
+    message.reply = async (p) => {
+        replies.push(p);
+        return { edit: async (fp) => { placeholderEdits.push(fp); } };
+    };
+    try {
+        const handled = await handleBotMentionMessage(message);
+        assert.equal(handled, true);
+        assert.match(replies[0].content, /soch raha hu/);
+        assert.equal(placeholderEdits.length, 1);
+        assert.match(placeholderEdits[0].content, /slow real reply/);
+        assert.deepEqual(placeholderEdits[0].allowedMentions, { parse: ['users'], repliedUser: true });
+    } finally {
+        if (prevDelay === undefined) delete process.env.FUN_PLACEHOLDER_DELAY_MS;
+        else process.env.FUN_PLACEHOLDER_DELAY_MS = prevDelay;
+    }
 });
 
 test('mention-triggered anger also apologizes and starts the cooldown', async () => {
@@ -760,6 +841,33 @@ test('fun AI stays clean when the server turned swear OFF via /swear', async () 
     assert.doesNotMatch(edits[0].content, /\bfuck\b/i);
 });
 
+test('/leaderboard renders top fun scores with wins and streaks', async () => {
+    const edits = [];
+    const interaction = {
+        guild: {
+            id: 'guild-1',
+            name: 'Test Guild',
+            members: {
+                cache: new Map([
+                    ['mod-user-1', { user: { username: 'ModUser' } }],
+                    ['user-1', { user: { username: 'MemberOne' } }],
+                ]),
+            },
+        },
+        user: { id: 'someone-1', tag: 'someone-1#1' },
+        deferred: false,
+        deferReply: async () => { interaction.deferred = true; },
+        editReply: async (p) => { edits.push(p); },
+        reply: async (p) => { edits.push(p); },
+    };
+    await leaderboardCommand.execute(interaction);
+    const description = edits[0].embeds[0].data.description;
+    assert.match(description, /ModUser/);
+    assert.match(description, /120 pts/);
+    assert.match(description, /9 wins/);
+    assert.match(description, /MemberOne/);
+});
+
 // ---------------------------------------------------------------------------
 // Tic Tac Toe
 // ---------------------------------------------------------------------------
@@ -815,7 +923,8 @@ test('Tic Tac Toe awards points and a win when the member completes a row', asyn
     assert.match(edits[0].content, /jeet gaye/);
     const state = getFunState('ttt-win-1');
     assert.equal(state.game, null);
-    assert.equal(state.score, 15);
+    assert.equal(state.score, 35); // 15 TTT win points + 20 daily bonus
+    assert.match(edits[0].content, /Daily first-win bonus/);
     assert.equal(state.wins, 1);
     assert.equal(state.streak, 1);
 });

@@ -17,6 +17,10 @@ const llmCalls = [];
 const agentSessions = new Map();
 const agentGuildConfigs = [{ id: 'guild-agent', modRoleId: 'mod-role', agentChannelId: 'chan-agent-1', logChannelId: 'log-1', prefix: '!' }];
 const agentUpserts = [];
+const agentLeaderboardRows = [
+    { userId: 'mod-user-1', score: 120, stateJson: JSON.stringify({ wins: 9, streak: 3 }) },
+    { userId: 'user-1', score: 50, stateJson: JSON.stringify({ wins: 2, streak: 0 }) },
+];
 const mockPrismaAgent = {
     guildConfig: {
         async findUnique({ where } = {}) {
@@ -53,6 +57,7 @@ const mockPrismaAgent = {
             agentSessions.set(`${k.userId}|${k.guildId}|${k.gameType}`, row);
             return row;
         },
+        async findMany() { return [...agentLeaderboardRows]; },
     },
 };
 
@@ -264,4 +269,26 @@ test('agent summarize_channel uses recent messages and the LLM', async () => {
     assert.equal(handled, true);
     assert.match(replies[0].content, /Summary/);
     assert.match(JSON.stringify(llmCalls.at(-1).messages), /naya event/);
+});
+
+test('agent leaderboard tool lists top fun scores', async () => {
+    const { guild, modMember } = makeGuild();
+    const { message, replies } = makeMessage(guild, modMember, { content: 'leaderboard batao' });
+    const handled = await agent.handleAgentChannelMessage(message);
+    assert.equal(handled, true);
+    const last = replies.at(-1);
+    assert.match(last.content, /Leaderboard/);
+    assert.match(last.content, /ModUser/);
+    assert.match(last.content, /120 pts/);
+    assert.deepEqual(last.allowedMentions, { parse: ['users'], repliedUser: true });
+});
+
+test('agent poll tool posts a native poll and confirms in chat', async () => {
+    const { guild, modMember } = makeGuild();
+    const { message, replies } = makeMessage(guild, modMember, { content: 'poll banao: chai ya coffee?', userId: 'mod-user-2' });
+    const handled = await agent.handleAgentChannelMessage(message);
+    assert.equal(handled, true);
+    assert.equal(replies[0].poll.question.text, 'chai ya coffee?');
+    assert.deepEqual(replies[0].poll.answers.map((a) => a.text), ['chai', 'coffee']);
+    assert.match(replies.at(-1).content, /Poll bana diya/);
 });

@@ -6,6 +6,7 @@ const { claimTicketByActor, closeTicketByActor } = require('../../ticketManager'
 const { performModerationAction } = require('../../commands/moderation/moderate');
 const { sanitizeDiscordText, redactSecrets, wrapUntrustedUserInput } = require('../../utils/guardrails');
 const RateLimiter = require('../../utils/rateLimiter');
+const { trySpendLlmCall } = require('../../utils/llmBudget');
 
 const agentLimiter = new RateLimiter(60000, 5);
 const configCache = new Map(); // guildId -> { config, expiresAt }
@@ -133,7 +134,27 @@ const ALL_TOOLS = new Set([
   'LIST_BOTS', 'KICK_OFFLINE_BOTS', 'SERVER_INFO', 'LIST_TICKETS', 'CLAIM_TICKET', 'CLOSE_TICKET',
   'CREATE_CHANNEL', 'DELETE_CHANNEL', 'RENAME_CHANNEL', 'SET_TOPIC', 'ASSIGN_ROLE', 'REMOVE_ROLE',
   'SUMMARIZE_CHANNEL', 'WARN_MEMBER', 'TIMEOUT_MEMBER', 'KICK_MEMBER', 'BAN_MEMBER', 'PURGE_MESSAGES',
+  'LEADERBOARD', 'CREATE_POLL',
 ]);
+
+function parsePollArgs(cleanPrompt) {
+    const after = String(cleanPrompt || '').replace(/.*?\bpoll\b[:\s]*/i, '').replace(/^(banao|banado|create|start|shuru|lagao)[:\s]*/i, '').trim();
+    let question = '';
+    let options = [];
+    if (after.includes('|')) {
+        const parts = after.split('|').map((s) => s.trim()).filter(Boolean);
+        question = clean(parts[0] || '', 251);
+        options = parts.slice(1).map((s) => clean(s, 55)).filter(Boolean).slice(0, 4);
+    } else if (/\sya\s+/i.test(after)) {
+        question = clean(after, 251);
+        options = after.replace(/\?$/, '').split(/\s+ya\s+/i).map((s) => clean(s.trim(), 55)).filter(Boolean).slice(0, 4);
+    } else {
+        question = clean(after || 'Poll', 251);
+    }
+    if (!question) question = 'Poll';
+    if (options.length < 2) options = ['Haan', 'Nahi'];
+    return { question, options: options.slice(0, 4) };
+}
 
 function detectAgentIntent({ guild, channel, cleanPrompt }) {
     const norm = normalize(cleanPrompt);
@@ -151,6 +172,12 @@ function detectAgentIntent({ guild, channel, cleanPrompt }) {
     }
     if (/\b(list|show|batao)\b[^.!?]{0,30}\btickets?\b/.test(norm)) {
         return { tool: 'LIST_TICKETS', args: {} };
+    }
+    if (/\b(leaderboard|scoreboard|top players)\b/.test(norm)) {
+        return { tool: 'LEADERBOARD', args: {} };
+    }
+    if (/\bpoll\b/.test(norm) && (/\b(banao|banado|create|start|shuru|lagao)\b/.test(norm) || /^\s*poll\b/.test(norm))) {
+        return { tool: 'CREATE_POLL', args: parsePollArgs(cleanPrompt) };
     }
     if (/\bcreate\b[^.!?]{0,30}\b(channel|category)\b/.test(norm) || /\b(channel|category)\b[^.!?]{0,20}\bbanao\b/.test(norm)) {
         const quoted = String(cleanPrompt).match(/["“]([^"”]{2,100})["”]/);
@@ -322,11 +349,51 @@ async function executeAgentTool(tool, args = {}, ctx) {
                 const role = guild.roles?.cache?.get?.(args.roleId);
                 return { ok: true, message: `${tool === 'ASSIGN_ROLE' ? '✅ Role de diya' : '✅ Role hata diya'}: ${role ? `<@&${args.roleId}>` : args.roleId} → <@${args.targetUserId}>` };
             }
+            case 'LEADERBOARD': {
+                let lbRows = [];
+                try {
+                    lbRows = await prisma.memberGameSession.findMany({
+                        where: { guildId: guild.id, gameType: 'fun-ai' },
+                        orderBy: { score: 'desc' }, take: 10,
+                    });
+                } catch (e) { lbRows = []; }
+                if (!lbRows.length) return { ok: true, message: '🏆 Abhi leaderboard khaali hai — trivia/Tic Tac Toe khelke pehle points banao!' };
+                const lines = [];
+                for (let i = 0; i < lbRows.length; i++) {
+                    const row = lbRows[i];
+                    let label = `<@${row.userId}>`;
+                    try {
+                        const cached = guild.members?.cache?.get?.(row.userId);
+                        if (cached?.user?.username) label = cached.user.username;
+                    } catch (e) { /* fallback to mention */ }
+                    let wins = 0; let streak = 0;
+                    try { const st = JSON.parse(row.stateJson || '{}'); wins = st.wins || 0; streak = st.streak || 0; } catch (e) { /* ignore */ }
+                    lines.push(`#${i + 1}. ${label} — ⭐ ${row.score || 0} pts${wins ? ` · 🏆 ${wins} wins` : ''}${streak ? ` · 🔥 streak ${streak}` : ''}`);
+                }
+                return { ok: true, message: `🏆 **Leaderboard — ${guild.name}**\n${lines.join('\n')}` };
+            }
+            case 'CREATE_POLL': {
+                const question = clean(args.question || 'Poll', 251);
+                const options = (Array.isArray(args.options) ? args.options : []).map((o) => clean(String(o), 55)).filter(Boolean).slice(0, 4);
+                const finalOptions = options.length >= 2 ? options : ['Haan', 'Nahi'];
+                if (!channel || typeof channel.send !== 'function') return { ok: false, message: 'Poll isi channel me nahi ban paya (channel unavailable).' };
+                await channel.send({
+                    poll: {
+                        question: { text: question },
+                        answers: finalOptions.map((text) => ({ text })),
+                        duration: 24,
+                        allowMultiselect: false,
+                    },
+                    allowedMentions: { parse: [] },
+                });
+                return { ok: true, message: `📊 Poll bana diya: **${question}**\nOptions: ${finalOptions.join(' / ')} (24 ghante valid)` };
+            }
             case 'SUMMARIZE_CHANNEL': {
                 const targetChannel = await resolveChannel(guild, args.channelId || channel?.id);
                 if (!targetChannel || typeof targetChannel.messages?.fetch !== 'function') return { ok: false, message: 'Channel messages read nahi ho paye.' };
                 const fetched = await targetChannel.messages.fetch({ limit: 50 });
                 const arr = (Array.isArray(fetched) ? fetched : [...fetched.values()]).reverse();
+                if (!trySpendLlmCall(guild.id)) return { ok: false, message: '⏳ Is guild ka hourly AI budget khatam ho gaya hai. Thodi der baad try karna.' };
                 const transcript = arr.map((m) => `${m.author?.username || 'unknown'}: ${clean(m.content || '', 300)}`).join('\n').slice(-8000);
                 if (!transcript.trim()) return { ok: true, message: `📝 <#${targetChannel.id}> me summarize karne ko kuch nahi mila (last 50 messages khaali hain).` };
                 const summary = await callLlm([
@@ -375,6 +442,8 @@ function sanitizePlannerArgs(rawArgs) {
         minutes: Number.isFinite(Number(a.minutes)) && Number(a.minutes) > 0 ? Number(a.minutes) : undefined,
         amount: Number.isFinite(Number(a.amount)) ? Math.max(1, Math.min(100, Math.floor(Number(a.amount)))) : undefined,
         type: ['text', 'category', 'voice', 'announcement'].includes(String(a.type || '').toLowerCase()) ? String(a.type).toLowerCase() : undefined,
+        question: a.question ? clean(String(a.question), 251) : undefined,
+        options: Array.isArray(a.options) ? a.options.map((o) => clean(String(o), 55)).filter(Boolean).slice(0, 4) : undefined,
     };
 }
 
@@ -384,6 +453,9 @@ async function runAgentTask(ctx) {
     const intent = detectAgentIntent({ guild, channel, cleanPrompt });
     let chosen = intent;
     if (!chosen) {
+        if (!trySpendLlmCall(guild.id)) {
+            return { text: '⏳ Is guild ka hourly AI budget khatam ho gaya hai. Thodi der baad try karna — deterministic tasks (list tickets, server info) phir bhi chalenge.' };
+        }
         // LLM planner fallback: let the model pick a tool as strict JSON, then validate + execute it here.
         try {
             const channelList = cacheValues(guild.channels?.cache).slice(0, 25).map((c) => `${c.name} (${c.id}, type=${c.type})`).join('; ');
@@ -569,19 +641,46 @@ async function handleAgentChannelMessage(message) {
     try {
         if (typeof message.channel.sendTyping === 'function') await message.channel.sendTyping();
     } catch (e) { /* best-effort */ }
+    let placeholder = null;
+    const placeholderDelay = Number(process.env.FUN_PLACEHOLDER_DELAY_MS);
+    const placeholderTimer = setTimeout(async () => {
+        try {
+            placeholder = await message.reply({ content: 'ek sec bhai, soch raha hu... 🤔', allowedMentions: { parse: [] } });
+        } catch (e) { placeholder = null; }
+    }, Number.isFinite(placeholderDelay) && placeholderDelay >= 0 ? placeholderDelay : 8000);
+    placeholderTimer.unref?.();
     const result = await runAgentTask({
         guild: message.guild,
         channel: message.channel,
         actorUser: message.author,
         actorMember: message.member,
         promptText: raw,
+    }).catch((e) => {
+        console.error('[agent] task failed:', String(e?.message || e).slice(0, 250));
+        return { text: `❌ Task fail ho gaya: ${String(e?.message || e).slice(0, 200)}` };
     });
-    if (!result) return false; // no tool matched/planned — let normal friend chat handle mentions
-    await message.reply({
+    clearTimeout(placeholderTimer);
+    if (!result) {
+        if (placeholder && typeof placeholder.edit === 'function') {
+            try {
+                await placeholder.edit({ content: '🤔 Samajh nahi aaya — task thoda clear batao?', allowedMentions: { parse: ['users'], repliedUser: true } });
+                return true;
+            } catch (e) { /* fall through */ }
+        }
+        return false; // no tool matched/planned — let normal friend chat handle mentions
+    }
+    const finalPayload = {
         content: clean(result.text, 1900),
         ...(result.pendingAction ? { components: [confirmRow()] } : {}),
-        allowedMentions: { parse: [] },
-    });
+        allowedMentions: { parse: ['users'], repliedUser: true },
+    };
+    if (placeholder && typeof placeholder.edit === 'function') {
+        try {
+            await placeholder.edit(finalPayload);
+            return true;
+        } catch (e) { /* fall through to a fresh reply */ }
+    }
+    await message.reply(finalPayload);
     return true;
 }
 

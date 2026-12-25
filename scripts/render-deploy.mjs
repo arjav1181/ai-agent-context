@@ -29,7 +29,7 @@ const getEnv = (k) => process.env[k] || fileEnv[k] || '';
 
 const KEYS = [
   'DISCORD_TOKEN', 'CLIENT_ID', 'DATABASE_URL', 'OPENAI_API_KEY',
-  'OPENAI_BASE_URL', 'OPENAI_MODEL', 'DISCORD_ALLOWED_GUILD_IDS',
+  'OPENAI_BASE_URL', 'OPENAI_MODEL', 'DISCORD_ALLOWED_GUILD_IDS', 'FUN_AI_GUILD_HOURLY_LIMIT',
 ];
 const envVars = KEYS.filter((k) => getEnv(k)).map((k) => ({ key: k, value: getEnv(k) }));
 const secretValues = [...envVars.map((e) => e.value), process.env.RENDER_API_KEY].filter((v) => v && v.length > 3);
