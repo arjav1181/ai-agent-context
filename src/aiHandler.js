@@ -822,8 +822,21 @@ function fallbackChat(norm, state) {
     return ideas[(state.fallbackCount - 1) % ideas.length];
 }
 
+async function getLockedTTTChannelId(guildId) {
+    const envId = String(process.env.DISCORD_TICTACTOE_CHANNEL_ID || '').trim();
+    if (/^\d{15,20}$/.test(envId)) return envId;
+    const config = await getGuildConfig(guildId);
+    return config?.ticTacToeChannelId ? String(config.ticTacToeChannelId) : null;
+}
+
+function tttRedirectText(lockedId, isActiveGame) {
+    return isActiveGame
+        ? `🎮 Tumhari Tic Tac Toe game <#${lockedId}> me chal rahi hai — move wahi bhejo, yahan nahi khelegi.`
+        : `🎮 Tic Tac Toe sirf <#${lockedId}> channel me khelo! Wahan jaake "tic tac toe" likh do.`;
+}
+
 // Shared fun-brain for both /fun-ai and mention-triggered chat. Returns the reply text (already saved to session).
-async function generateFunReply(guildId, userId, cleanMsg, { channelContext = '' } = {}) {
+async function generateFunReply(guildId, userId, cleanMsg, { channelContext = '', channelId = null } = {}) {
     const norm = normalizeAnswer(cleanMsg);
     const state = await loadSession(guildId, userId);
 
@@ -854,6 +867,10 @@ async function generateFunReply(guildId, userId, cleanMsg, { channelContext = ''
 
     // Tic Tac Toe start (also restarts/abandons any other active game)
     if (isTTTStart(norm)) {
+        const lockedTTTId = await getLockedTTTChannelId(guildId);
+        if (lockedTTTId && channelId && String(channelId) !== lockedTTTId) {
+            return send(tttRedirectText(lockedTTTId, false));
+        }
         startTTTGame(state);
         const initialMove = parseTTTMove(cleanMsg);
         if (initialMove !== null) {
@@ -886,6 +903,10 @@ async function generateFunReply(guildId, userId, cleanMsg, { channelContext = ''
         if (['quit', 'stop', 'skip', 'band karo', 'rehne do'].includes(norm)) {
             state.game = null; state.streak = 0;
             return send('Tic Tac Toe band kar diya. Kabhi bhi "tic tac toe" likh ke wapas aa jana! 😄');
+        }
+        const lockedTTTId = await getLockedTTTChannelId(guildId);
+        if (lockedTTTId && channelId && String(channelId) !== lockedTTTId) {
+            return send(tttRedirectText(lockedTTTId, true));
         }
         const moveIdx = parseTTTMove(cleanMsg);
         if (moveIdx === null) {
@@ -1002,7 +1023,7 @@ async function handleFunAI(interaction) {
     // The LLM gateway can take >3s, so acknowledge within Discord's 3s window first.
     await interaction.deferReply({ ephemeral: false });
     const cleanMsg = clean(msgRaw, 500);
-    const replyText = await generateFunReply(guildId, userId, cleanMsg);
+    const replyText = await generateFunReply(guildId, userId, cleanMsg, { channelId: interaction.channel?.id || null });
     return interaction.editReply({ content: clean(replyText, 1900), allowedMentions: { parse: ['users'] } });
 }
 
@@ -1060,12 +1081,42 @@ async function handleBotMentionMessage(message) {
 
     const raw = String(message.content || '').replace(new RegExp(`<@!?${botId}>`, 'g'), ' ').trim();
     const cleanMsg = clean(raw || 'hello', 500);
+
+    // Registration: "is channel ko tic tac toe channel bana do" (admins/mods/owner, must mention/reply bot here)
+    if (/(tic tac toe|ttt)/i.test(cleanMsg) && /channel/i.test(cleanMsg) && /(bana|banado|set|make|isko|is channel)/i.test(cleanMsg)) {
+        const regConfig = await getGuildConfig(guildId);
+        const actorMember = message.member;
+        let isManager = false;
+        try {
+            isManager = Boolean(
+                (message.guild.ownerId && message.guild.ownerId === userId)
+                || actorMember?.permissions?.has?.('Administrator')
+                || (regConfig?.modRoleId && actorMember?.roles?.cache?.has?.(regConfig.modRoleId)),
+            );
+        } catch (e) { isManager = false; }
+        if (isManager) {
+            try {
+                await prisma.guildConfig.upsert({
+                    where: { id: guildId },
+                    update: { ticTacToeChannelId: message.channel.id },
+                    create: { id: guildId, ticTacToeChannelId: message.channel.id },
+                });
+                await message.reply({
+                    content: `🎮 Done! <#${message.channel.id}> is now the **Tic Tac Toe channel**. Ab se Tic Tac Toe sirf yahi khelo — starts aur moves dono yahi honge.`,
+                    allowedMentions: { parse: ['users'], repliedUser: true },
+                });
+                return true;
+            } catch (e) {
+                console.error('[ttt] channel registration failed:', String(e?.message || e).slice(0, 250));
+            }
+        }
+    }
     try {
         if (typeof message.channel.sendTyping === 'function') await message.channel.sendTyping();
     } catch (e) { /* typing indicator is best-effort */ }
     return replyWithPlaceholder(message, async () => {
         const channelContext = await getRecentChannelContext(message, 20);
-        return generateFunReply(guildId, userId, cleanMsg, { channelContext });
+        return generateFunReply(guildId, userId, cleanMsg, { channelContext, channelId: message.channelId || message.channel?.id || null });
     });
 }
 

@@ -79,6 +79,7 @@ function buildSetupPanel(guild, config = {}) {
             `📄 **Log channel:** ${config.logChannelId ? `<#${config.logChannelId}>` : 'Not set yet (no transcripts)'}`,
             `📄 **HTML transcripts:** ${config.transcriptHtmlEnabled === false ? 'OFF (TXT only)' : 'ON (HTML + TXT)'}`,
             `🤖 **Agent channel:** ${config.agentChannelId ? `<#${config.agentChannelId}>` : 'Not set (auto-detected by name/topic, or set via button below)'}`,
+            `🎮 **Tic Tac Toe channel:** ${config.ticTacToeChannelId ? `<#${config.ticTacToeChannelId}>` : 'Not locked yet (playable anywhere — set via button below)'}`,
             `📩 **Staff applications channel:** ${config.staffChannelId ? `<#${config.staffChannelId}>` : 'Not set (use /staff-panel in that channel)'}`,
             `⭐ **Staff role (on accept):** ${config.staffRoleId ? `<@&${config.staffRoleId}>` : (config.modRoleId ? `Uses mod role <@&${config.modRoleId}>` : 'Not set yet')}`,
             `🛡️ **Mod role:** ${config.modRoleId ? `<@&${config.modRoleId}>` : 'Not set yet — **required to finish**'}`,
@@ -125,6 +126,11 @@ function buildSetupPanel(guild, config = {}) {
                 .setLabel('Set agent channel here')
                 .setStyle(ButtonStyle.Primary)
                 .setEmoji('🤖'),
+            new ButtonBuilder()
+                .setCustomId('setup_ttt_here')
+                .setLabel('TTT channel = here')
+                .setStyle(ButtonStyle.Secondary)
+                .setEmoji('🎮'),
         ),
     ];
     return { embeds: [embed], components: rows };
@@ -241,6 +247,30 @@ async function handleSetupAgentHere(interaction) {
     });
 }
 
+async function handleSetupTicTacToeHere(interaction) {
+    await deferSetupAck(interaction);
+    const guildConfig = await getGuildConfig(interaction.guild.id);
+    if (!isSetupManager(interaction, guildConfig)) {
+        return interaction.followUp?.({ content: '❌ Only admins, mods, or the server owner can change setup.', ephemeral: true });
+    }
+    let config;
+    try {
+        config = await prisma.guildConfig.upsert({
+            where: { id: interaction.guild.id },
+            update: { ticTacToeChannelId: interaction.channel.id },
+            create: { id: interaction.guild.id, ticTacToeChannelId: interaction.channel.id },
+        });
+    } catch (error) {
+        console.error('Setup TTT channel failed:', String(error?.message || error).slice(0, 300));
+        return interaction.followUp?.({ content: '❌ Failed to set the Tic Tac Toe channel. Please try again.', ephemeral: true });
+    }
+    try { await interaction.update(buildSetupPanel(interaction.guild, config)); } catch (e) { /* message may be gone */ }
+    return interaction.followUp?.({
+        content: `🎮 <#${interaction.channel.id}> is now the **Tic Tac Toe channel**. Starts and moves only happen here now.`,
+        ephemeral: true,
+    });
+}
+
 async function handleSetupFinish(interaction) {
     await deferSetupAck(interaction);
     const config = await getGuildConfig(interaction.guild.id);
@@ -308,6 +338,7 @@ async function ensureInteractiveSetup(guild) {
             }).catch(() => null);
             const supportChannel = await guild.channels.create({ name: 'ticket-support', type: 0 }).catch(() => null);
             const applicationsChannel = await guild.channels.create({ name: '📩｜staff-applications', type: 0 }).catch(() => null);
+            const tttChannel = await guild.channels.create({ name: '🎮｜tic-tac-toe', type: 0 }).catch(() => null);
             const setupChannel = await guild.channels.create({
                 name: 'ogganger-setup', type: 0, permissionOverwrites: [...everyoneDenyView, ...botAllow],
             }).catch(() => null);
@@ -320,13 +351,14 @@ async function ensureInteractiveSetup(guild) {
                     logChannelId: logChannel?.id || null,
                     supportChannelId: supportChannel?.id || null,
                     staffChannelId: applicationsChannel?.id || null,
+                    ticTacToeChannelId: tttChannel?.id || null,
                 },
             });
             const target = setupChannel || supportChannel || guild.systemChannel;
             if (target && typeof target.send === 'function') {
                 await postSetupPanel(target, guild, config).catch(() => null);
             }
-            console.log(`[setup] auto-setup complete guild=${guild.id} category=${category?.id || 'none'} log=${logChannel?.id || 'none'} support=${supportChannel?.id || 'none'} staff=${applicationsChannel?.id || 'none'}`);
+            console.log(`[setup] auto-setup complete guild=${guild.id} category=${category?.id || 'none'} log=${logChannel?.id || 'none'} support=${supportChannel?.id || 'none'} staff=${applicationsChannel?.id || 'none'} ttt=${tttChannel?.id || 'none'}`);
             return config;
         } catch (error) {
             console.error('[setup] auto-setup failed:', String(error?.message || error).slice(0, 300));
@@ -505,5 +537,6 @@ module.exports = {
     handleSetupFinish,
     handleSetupTranscriptToggle,
     handleSetupAgentHere,
+    handleSetupTicTacToeHere,
     isSetupManager,
 };

@@ -33,6 +33,12 @@ const mockPrismaAI = {
         async findUnique({ where } = {}) {
             return aiGuildConfigs.find((g) => g.id === where?.id) || null;
         },
+        async upsert({ where, update, create } = {}) {
+            let row = aiGuildConfigs.find((g) => g.id === where?.id);
+            if (!row) { row = { prefix: '!', ...create }; aiGuildConfigs.push(row); }
+            else Object.assign(row, update);
+            return { ...row };
+        },
     },
     ticket: {
         async findUnique({ where } = {}) {
@@ -678,6 +684,47 @@ test('slow mention replies post a placeholder then edit it in place with user pi
         if (prevDelay === undefined) delete process.env.FUN_PLACEHOLDER_DELAY_MS;
         else process.env.FUN_PLACEHOLDER_DELAY_MS = prevDelay;
     }
+});
+
+test('tic tac toe is locked to its configured channel (starts and moves redirect elsewhere)', async () => {
+    llmImpl = async () => 'unused for deterministic TTT';
+    aiGuildConfigs[0].ticTacToeChannelId = 'chan-ttt-locked';
+    try {
+        const wrongStart = makeAIInteraction({ userId: 'ttt-lock-1', message: 'tic tac toe' });
+        await handleFunAI(wrongStart.interaction);
+        assert.match(wrongStart.edits[0].content, /#chan-ttt-locked/);
+        assert.equal(getFunState('ttt-lock-1').game, null);
+
+        const rightStart = makeAIInteraction({ userId: 'ttt-lock-1', message: 'tic tac toe' });
+        rightStart.interaction.channel.id = 'chan-ttt-locked';
+        await handleFunAI(rightStart.interaction);
+        assert.match(rightStart.edits[0].content, /Tic Tac Toe/);
+        assert.equal(getFunState('ttt-lock-1').game?.type, 'tic-tac-toe');
+
+        const wrongMove = makeAIInteraction({ userId: 'ttt-lock-1', message: 'center' });
+        await handleFunAI(wrongMove.interaction);
+        assert.match(wrongMove.edits[0].content, /chal rahi hai/);
+        assert.equal(getFunState('ttt-lock-1').game.board.filter(Boolean).length, 0, 'move outside locked channel must not apply');
+
+        const rightMove = makeAIInteraction({ userId: 'ttt-lock-1', message: 'center' });
+        rightMove.interaction.channel.id = 'chan-ttt-locked';
+        await handleFunAI(rightMove.interaction);
+        assert.equal(getFunState('ttt-lock-1').game.board[4], 'X');
+    } finally {
+        delete aiGuildConfigs[0].ticTacToeChannelId;
+    }
+});
+
+test('mentioning the bot to make this channel the tic tac toe channel registers it for admins', async () => {
+    delete aiGuildConfigs[0].ticTacToeChannelId;
+    const { message, replies } = makeMentionMessage({ userId: 'admin-ttt-1', content: '<@bot-1> is channel ko tic tac toe channel bana do' });
+    message.guild.ownerId = 'admin-ttt-1';
+    message.member = { permissions: { has: () => true }, roles: { cache: { has: () => false } } };
+    const handled = await handleBotMentionMessage(message);
+    assert.equal(handled, true);
+    assert.match(replies[0].content, /Tic Tac Toe channel/);
+    assert.equal(aiGuildConfigs[0].ticTacToeChannelId, message.channel.id);
+    delete aiGuildConfigs[0].ticTacToeChannelId;
 });
 
 test('mention-triggered anger also apologizes and starts the cooldown', async () => {

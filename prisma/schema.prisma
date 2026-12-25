@@ -21,6 +21,7 @@ model GuildConfig {
   agentChannelId    String?
   staffChannelId    String?
   staffRoleId       String?
+  ticTacToeChannelId String?
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 }

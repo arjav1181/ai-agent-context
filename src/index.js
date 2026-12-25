@@ -209,6 +209,8 @@ Choose a ticket type below and our team will assist you shortly.
                 await handleAgentConfirmation(interaction);
             } else if (interaction.customId === 'setup_agent_here') {
                 await setupCommand.handleSetupAgentHere(interaction);
+            } else if (interaction.customId === 'setup_ttt_here') {
+                await setupCommand.handleSetupTicTacToeHere(interaction);
             } else if (interaction.customId === 'setup_transcript_html_toggle') {
                 await setupCommand.handleSetupTranscriptToggle(interaction);
             } else if (interaction.customId === 'setup_finish') {

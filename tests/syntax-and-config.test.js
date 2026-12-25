@@ -193,7 +193,7 @@ test('interactive setup panel builds dropdowns with current selections as defaul
         ['setup_category_select', 'setup_support_select', 'setup_log_select', 'setup_modrole_select', 'setup_finish'],
     );
     const finishRow = panel.components[4].toJSON().components;
-    assert.deepEqual(finishRow.map((c) => c.custom_id), ['setup_finish', 'setup_transcript_html_toggle', 'setup_agent_here']);
+    assert.deepEqual(finishRow.map((c) => c.custom_id), ['setup_finish', 'setup_transcript_html_toggle', 'setup_agent_here', 'setup_ttt_here']);
     assert.match(finishRow[1].label, /HTML transcripts: ON/);
     const categoryOptions = rows[0].options;
     assert.equal(categoryOptions.find((o) => o.default)?.value, 'cat1');
