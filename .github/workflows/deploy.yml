@@ -41,6 +41,7 @@ jobs:
       - name: Deploy to Render via API
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_OWNER_ID: ${{ secrets.RENDER_OWNER_ID }}
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
           CLIENT_ID: ${{ secrets.CLIENT_ID }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

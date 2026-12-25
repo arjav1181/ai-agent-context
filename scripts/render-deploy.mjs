@@ -61,7 +61,8 @@ let serviceUrl = existingEntry?.serviceDetails?.url || '';
 
 if (!serviceId) {
   const ownersRes = await api('GET', '/owners');
-  const owner = ownersRes.json?.[0]?.owner || ownersRes.json?.[0];
+  const ownerList = (ownersRes.json || []).map((o) => o.owner || o);
+  const owner = (process.env.RENDER_OWNER_ID ? ownerList.find((o) => o.id === process.env.RENDER_OWNER_ID) : null) || ownerList[0];
   if (!owner?.id) { console.log('no owner found:', ownersRes.status, scrub(ownersRes.text)); process.exit(1); }
   console.log('creating git-based Render service in workspace:', owner.id);
   const createRes = await api('POST', '/services', {
