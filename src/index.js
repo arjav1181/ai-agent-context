@@ -1,6 +1,7 @@
 const { Client, GatewayIntentBits, Partials, ActionRowBuilder, EmbedBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder, SlashCommandBuilder, REST, Routes } = require('discord.js');
 const { handleTicketCreate, handleTicketClaim, handleTicketClose, handleTicketCloseOutcome, touchTicketActivity, runInactiveTicketSweep, TICKET_TYPE_OPTIONS } = require('./ticketManager');
-const { handleModAI, handleModToolConfirmation, handleFunAI, handleBotMentionMessage } = require('./aiHandler');
+const { handleModAI, handleFunAI, handleBotMentionMessage } = require('./aiHandler');
+const { handleAgentChannelMessage, handleAgentConfirmation } = require('./services/ai/agent');
 const setupCommand = require('./commands/ticketing/setup');
 const moderateCommand = require('./commands/moderation/moderate');
 const swearCommand = require('./commands/fun/swear');
@@ -15,6 +16,7 @@ const client = new Client({
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.GuildMembers,
+        GatewayIntentBits.GuildPresences,
     ],
     partials: [Partials.Message, Partials.Channel, Partials.Reaction],
 });
@@ -183,7 +185,9 @@ Choose a ticket type below and our team will assist you shortly.
             }
         } else if (interaction.isButton()) {
             if (String(interaction.customId).startsWith('modtool_')) {
-                await handleModToolConfirmation(interaction);
+                await handleAgentConfirmation(interaction);
+            } else if (interaction.customId === 'setup_agent_here') {
+                await setupCommand.handleSetupAgentHere(interaction);
             } else if (interaction.customId === 'setup_transcript_html_toggle') {
                 await setupCommand.handleSetupTranscriptToggle(interaction);
             } else if (interaction.customId === 'setup_finish') {
@@ -217,6 +221,12 @@ client.on('messageCreate', async (message) => {
     try {
         if (!message.guild || message.author?.bot) return;
         if (!isGuildAllowed(message.guild.id)) return;
+        try {
+            const handledAgent = await handleAgentChannelMessage(message);
+            if (handledAgent) return;
+        } catch (e) {
+            console.error('Agent channel handler failed:', String(e?.message || e).slice(0, 250));
+        }
         try {
             const handled = await handleBotMentionMessage(message);
             if (handled) {

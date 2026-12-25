@@ -18,6 +18,7 @@ model GuildConfig {
   modRoleId         String?
   funSwearEnabled   Boolean  @default(true)
   transcriptHtmlEnabled Boolean @default(true)
+  agentChannelId    String?
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 }

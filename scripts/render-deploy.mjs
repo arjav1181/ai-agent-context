@@ -1,14 +1,15 @@
-// Deploy the pre-built GHCR image to Render (image-based web service).
+// Deploy to Render via API: creates a git-based web service (public repo) if missing,
+// syncs env vars, triggers a deploy, and polls until live. If the existing service is
+// image-based and IMAGE is set, triggers an image deploy instead.
 // Used by GitHub Actions (.github/workflows/deploy.yml); also runnable locally:
-//   IMAGE=ghcr.io/arjav1181/ai-agent-context:latest RENDER_API_KEY=... bun scripts/render-deploy.mjs
+//   RENDER_API_KEY=... bun scripts/render-deploy.mjs
 // Env values are read from process.env, falling back to a local .env file if present.
 // Secrets are never printed (error bodies are scrubbed).
 import { readFileSync, existsSync } from 'node:fs';
 
 const API = 'https://api.render.com/v1';
 const SERVICE_NAME = 'discord-ticketing-bot';
-const IMAGE = process.env.IMAGE;
-if (!IMAGE) { console.error('IMAGE env var is required'); process.exit(1); }
+const IMAGE = process.env.IMAGE || '';
 if (!process.env.RENDER_API_KEY) { console.error('RENDER_API_KEY env var is required'); process.exit(1); }
 
 function parseEnvFile(path) {
@@ -62,19 +63,24 @@ if (!serviceId) {
   const ownersRes = await api('GET', '/owners');
   const owner = ownersRes.json?.[0]?.owner || ownersRes.json?.[0];
   if (!owner?.id) { console.log('no owner found:', ownersRes.status, scrub(ownersRes.text)); process.exit(1); }
-  console.log('creating image-based Render service in workspace:', owner.id);
+  console.log('creating git-based Render service in workspace:', owner.id);
   const createRes = await api('POST', '/services', {
     type: 'web_service',
     name: SERVICE_NAME,
     ownerId: owner.id,
-    image: { imagePath: IMAGE, ownerId: owner.id },
-    autoDeployTrigger: 'off',
+    repo: 'https://github.com/arjav1181/ai-agent-context',
+    autoDeploy: 'yes',
+    branch: 'main',
     serviceDetails: {
-      runtime: 'image',
+      runtime: 'node',
+      envSpecificDetails: {
+        buildCommand: 'bun install --frozen-lockfile && bunx prisma generate',
+        startCommand: 'bun run src/index.js',
+      },
+      healthCheckPath: '/health',
       plan: 'free',
       region: 'singapore',
       numInstances: 1,
-      healthCheckPath: '/health',
     },
     envVars,
   });
@@ -92,7 +98,11 @@ if (!serviceId) {
   if (!envRes.ok) process.exit(2);
 }
 
-const trigger = await api('POST', `/services/${serviceId}/deploys`, { imageUrl: IMAGE, clearCache: 'do_not_clear' });
+const existingRuntime = existingEntry?.serviceDetails?.runtime;
+const triggerBody = existingRuntime === 'image' && IMAGE
+  ? { imageUrl: IMAGE, clearCache: 'do_not_clear' }
+  : { clearCache: 'do_not_clear' };
+const trigger = await api('POST', `/services/${serviceId}/deploys`, triggerBody);
 console.log('trigger deploy status:', trigger.status, trigger.ok ? '' : scrub(trigger.text));
 let deployId = trigger.json?.id || trigger.json?.deployId || createDeployIdFrom(trigger);
 function createDeployIdFrom(obj) { return obj?.json?.deployId || obj?.json?.id || null; }

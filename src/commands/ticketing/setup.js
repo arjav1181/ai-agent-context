@@ -77,6 +77,7 @@ function buildSetupPanel(guild, config = {}) {
             `📩 **Support channel:** ${config.supportChannelId ? `<#${config.supportChannelId}>` : 'Not set yet (panel posts where you finish)'}`,
             `📄 **Log channel:** ${config.logChannelId ? `<#${config.logChannelId}>` : 'Not set yet (no transcripts)'}`,
             `📄 **HTML transcripts:** ${config.transcriptHtmlEnabled === false ? 'OFF (TXT only)' : 'ON (HTML + TXT)'}`,
+            `🤖 **Agent channel:** ${config.agentChannelId ? `<#${config.agentChannelId}>` : 'Not set (auto-detected by name/topic, or set via button below)'}`,
             `🛡️ **Mod role:** ${config.modRoleId ? `<@&${config.modRoleId}>` : 'Not set yet — **required to finish**'}`,
             '',
             'Pick a **Mod role**, then click **Finish setup** and the ticket panel posts itself. Only admins, mods, or the server owner can change these.',
@@ -116,6 +117,11 @@ function buildSetupPanel(guild, config = {}) {
                 .setLabel(`HTML transcripts: ${config.transcriptHtmlEnabled === false ? 'OFF' : 'ON'}`)
                 .setStyle(ButtonStyle.Secondary)
                 .setEmoji('📄'),
+            new ButtonBuilder()
+                .setCustomId('setup_agent_here')
+                .setLabel('Set agent channel here')
+                .setStyle(ButtonStyle.Primary)
+                .setEmoji('🤖'),
         ),
     ];
     return { embeds: [embed], components: rows };
@@ -208,6 +214,30 @@ async function handleSetupTranscriptToggle(interaction) {
     });
 }
 
+async function handleSetupAgentHere(interaction) {
+    await deferSetupAck(interaction);
+    const guildConfig = await getGuildConfig(interaction.guild.id);
+    if (!isSetupManager(interaction, guildConfig)) {
+        return interaction.followUp?.({ content: '❌ Only admins, mods, or the server owner can change setup.', ephemeral: true });
+    }
+    let config;
+    try {
+        config = await prisma.guildConfig.upsert({
+            where: { id: interaction.guild.id },
+            update: { agentChannelId: interaction.channel.id },
+            create: { id: interaction.guild.id, agentChannelId: interaction.channel.id },
+        });
+    } catch (error) {
+        console.error('Setup agent channel failed:', String(error?.message || error).slice(0, 300));
+        return interaction.followUp?.({ content: '❌ Failed to set the agent channel. Please try again.', ephemeral: true });
+    }
+    try { await interaction.update(buildSetupPanel(interaction.guild, config)); } catch (e) { /* message may be gone */ }
+    return interaction.followUp?.({
+        content: `🤖 <#${interaction.channel.id}> is now the **agent channel** for this server. Mods/owner can send tasks here without mentioning the bot.`,
+        ephemeral: true,
+    });
+}
+
 async function handleSetupFinish(interaction) {
     await deferSetupAck(interaction);
     const config = await getGuildConfig(interaction.guild.id);
@@ -243,10 +273,17 @@ async function ensureInteractiveSetup(guild) {
     if (autoSetupInFlight.has(guild.id)) return autoSetupInFlight.get(guild.id);
     const promise = (async () => {
         try {
-            const existing = await getGuildConfig(guild.id);
+            let existing = null;
+            try {
+                existing = await prisma.guildConfig.findUnique({ where: { id: guild.id } });
+            } catch (lookupError) {
+                // Abort instead of creating duplicate channels when we cannot tell whether config exists.
+                console.error('[setup] auto-setup aborted, config lookup failed:', String(lookupError?.message || lookupError).slice(0, 300));
+                return null;
+            }
             if (existing?.id) return existing;
             const botId = guild.client?.user?.id;
-            const everyoneDenyView = { id: guild.id, deny: [PermissionFlagsBits.ViewChannel] };
+            const everyoneDenyView = [{ id: guild.id, deny: [PermissionFlagsBits.ViewChannel] }];
             const botAllow = botId ? [{
                 id: botId,
                 allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.AttachFiles],
@@ -437,5 +474,6 @@ module.exports = {
     handleSetupSelect,
     handleSetupFinish,
     handleSetupTranscriptToggle,
+    handleSetupAgentHere,
     isSetupManager,
 };
